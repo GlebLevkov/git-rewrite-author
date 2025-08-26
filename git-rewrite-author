@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+
+# A CLI utility to rewrite author and committer information for git commits
+# using git-filter-repo.
+
+set -euo pipefail
+
+usage() {
+  cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+
+A CLI utility to rewrite commit author and committer information using git-filter-repo.
+
+This script will replace any of the specified old names/emails with the correct ones.
+
+Required Arguments:
+  --correct-name <name>      The correct name to set for the author/committer.
+  --correct-email <email>    The correct email to set for the author/committer.
+
+Options (at least one is required):
+  --old-emails <emails>      A comma-separated list of old emails to replace.
+                             (e.g., "mail1@example.com,mail2@example.org")
+  --old-names <names>        A comma-separated list of old names to replace.
+                             (e.g., "Old Name,Another Name,Имя Кириллицей")
+
+Other Options:
+  -h, --help                 Show this help message and exit.
+
+Example:
+  $(basename "$0") \\
+    --old-emails "kek1@old.com,kek2@old.com" \\
+    --old-names "Lol Kek,Cheburek,Кириллица Уааа" \\
+    --correct-name "Gleb Levkov" \\
+    --correct-email "chebupele@new.com"
+EOF
+  exit 1
+}
+
+OLD_EMAILS=""
+OLD_NAMES=""
+CORRECT_NAME=""
+CORRECT_EMAIL=""
+
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    --old-emails)
+      OLD_EMAILS="$2"
+      shift 2
+      ;;
+    --old-names)
+      OLD_NAMES="$2"
+      shift 2
+      ;;
+    --correct-name)
+      CORRECT_NAME="$2"
+      shift 2
+      ;;
+    --correct-email)
+      CORRECT_EMAIL="$2"
+      shift 2
+      ;;
+    -h | --help)
+      usage
+      ;;
+    *)
+      echo "Unknown option: $1"
+      usage
+      ;;
+  esac
+done
+
+if [[ -z "$CORRECT_NAME" || -z "$CORRECT_EMAIL" ]]; then
+  echo "Error: --correct-name and --correct-email are required." >&2
+  usage
+fi
+
+if [[ -z "$OLD_EMAILS" && -z "$OLD_NAMES" ]]; then
+  echo "Error: At least one of --old-emails or --old-names must be provided." >&2
+  usage
+fi
+
+if ! command -v git-filter-repo &> /dev/null; then
+  echo "Error: git-filter-repo is not installed or not in your PATH." >&2
+  echo "Please install it first. See: https://github.com/newren/git-filter-repo/blob/main/INSTALL.md" >&2
+  exit 1
+fi
+
+
+py_old_emails="[]"
+if [[ -n "$OLD_EMAILS" ]]; then
+  # 1. Escape backslashes and double quotes
+  # 2. Replace commas with '", b"'
+  # 3. Wrap the result in '[b"' and '"]'
+  escaped_emails=$(echo "$OLD_EMAILS" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+  py_old_emails="[b\"$(echo "$escaped_emails" | sed 's/,/", b"/g')\"]"
+fi
+
+py_old_names="[]"
+if [[ -n "$OLD_NAMES" ]]; then
+  escaped_names=$(echo "$OLD_NAMES" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+  py_old_names="[b\"$(echo "$escaped_names" | sed 's/,/", b"/g')\"]"
+fi
+
+COMMIT_CALLBACK=$(cat <<EOF
+old_emails = ${py_old_emails}
+old_names = [name.encode('utf-8') for name in "${OLD_NAMES}".split(',') if name]
+
+correct_name = "${CORRECT_NAME}".encode('utf-8')
+correct_email = "${CORRECT_EMAIL}".encode('utf-8')
+
+if commit.author_email in old_emails or commit.author_name in old_names:
+  commit.author_name = correct_name
+  commit.author_email = correct_email
+
+if commit.committer_email in old_emails or commit.committer_name in old_names:
+  commit.committer_name = correct_name
+  commit.committer_email = correct_email
+EOF
+)
+
+echo "This is a destructive operation."
+echo "Press Enter to continue, or Ctrl+C to abort."
+read -r
+
+git filter-repo --commit-callback "$COMMIT_CALLBACK"
+
+echo "Done."
+
